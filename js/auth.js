@@ -1,6 +1,6 @@
 // Demo authentication & role-based access control.
 // NOTE: this is a client-side demo. Real deployments must enforce these rules on a server.
-import { db, get, idx, setCurrentUserId } from './store.js';
+import { db, get, idx, setCurrentUserId, LIVE } from './store.js';
 
 let user = null;
 const KEY = 'lrsh-user';
@@ -24,9 +24,13 @@ export function login(userId) {
   const u = get.user(userId);
   if (!u || !u.active) return false;
   user = u;
-  try { localStorage.setItem(KEY, userId); } catch { /* storage blocked */ }
+  if (!LIVE) try { localStorage.setItem(KEY, userId); } catch { /* storage blocked */ }
   setCurrentUserId(userId);
   return true;
+}
+export function loginByEmail(email) {
+  const u = db.users.find(x => (x.email || '').toLowerCase() === (email || '').toLowerCase() && x.active);
+  return u ? login(u.id) : false;
 }
 export function logout() { user = null; try { localStorage.removeItem(KEY); } catch { /* ignore */ } setCurrentUserId(null); }
 export function restore() {

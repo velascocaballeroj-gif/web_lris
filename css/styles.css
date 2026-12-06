@@ -519,3 +519,10 @@ pre.err { white-space: pre-wrap; font-size: .78rem; background: #fff5f5; padding
   .login-claim { font-size: 1.15rem; }
   .user-menu { right: 8px; }
 }
+
+/* live-mode sync indicator */
+.sync-pill { display: inline-flex; align-items: center; gap: 6px; font-size: .76rem; font-weight: 600; padding: 4px 10px; border-radius: 20px; background: var(--ok-soft); color: var(--ok); }
+.sync-pill .ico { width: 14px; height: 14px; }
+.sync-pill.s-muted { background: var(--line-2); color: var(--ink-2); }
+.sync-pill.s-bad { background: var(--bad-soft); color: var(--bad); }
+@media (max-width: 640px) { .sync-pill span { display: none; } }

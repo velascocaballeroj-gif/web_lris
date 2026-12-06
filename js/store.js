@@ -1,6 +1,8 @@
 // In-browser database: whole dataset kept in memory, persisted to IndexedDB (falls back to memory only).
 import { seed, DATA_VERSION } from './seed.js';
 import { uid, todayISO } from './util.js';
+import { LIVE, loadRemote, pushChanges, emptyDB } from './remote.js';
+export { LIVE };
 
 export let db = null;
 export const idx = {};
@@ -42,7 +44,17 @@ export async function loadDB() {
   reindex();
 }
 
+/** Live mode: load the shared data the signed-in user is allowed to see. */
+export async function loadLive() {
+  db = await loadRemote();
+  reindex();
+}
+/** Live mode: replace the in-memory data (e.g. first-run setup); persist() then uploads it. */
+export function setDB(data) { db = data; reindex(); }
+export { emptyDB };
+
 export async function resetDB() {
+  if (LIVE) throw new Error('Not available in live mode');
   db = seed();
   reindex();
   await idbSet('db', db);
@@ -53,13 +65,17 @@ export async function replaceDB(data) {
   db = data;
   db.meta.version = DATA_VERSION;
   reindex();
+  if (LIVE) { persist(); return; }
   await idbSet('db', db);
 }
 
 let saveTimer = null;
 export function persist() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => idbSet('db', db), 250);
+  saveTimer = setTimeout(() => {
+    if (LIVE) pushChanges(db, { isAdmin: getCurrentUserRole() === 'admin' });
+    else idbSet('db', db);
+  }, LIVE ? 150 : 250);
 }
 
 /** Call after any mutation: rebuilds indexes, persists, notifies UI. */
@@ -104,7 +120,7 @@ export const get = {
   event: id => idx.events.get(id),
 };
 
-export function currentYearId() { return db ? db.settings.currentYearId : null; }
+export function currentYearId() { return db && db.settings ? db.settings.currentYearId : null; }
 export function currentTerm() {
   const t = todayISO();
   const yt = db.terms.filter(x => x.yearId === currentYearId());
@@ -117,6 +133,7 @@ export function yearOf(date) { return db.academicYears.find(y => date >= y.start
 let currentUserId = null;
 export function setCurrentUserId(id) { currentUserId = id; }
 export function getCurrentUserId() { return currentUserId; }
+function getCurrentUserRole() { return currentUserId ? idx.users?.get(currentUserId)?.role : null; }
 
 export function audit(action, entity, entityId, details = '') {
   db.audit.unshift({ id: uid('au'), at: new Date().toISOString(), userId: currentUserId, action, entity, entityId, details });

@@ -1,8 +1,10 @@
 // App shell: boot, demo login, role-aware navigation, hash router.
-import { loadDB, db, get, idx, onChange, commit, currentYearId } from './store.js';
-import { restore, me, login, logout, role, ROLES, myCoach, myStudent, can, studentMayNotify } from './auth.js';
+import { loadDB, loadLive, setDB, LIVE, db, get, idx, onChange, commit, persist, currentYearId } from './store.js';
+import { client, currentSession, signIn, signOut, resetPassword, updatePassword, myMembership, subscribe, syncState, onSyncState, syncMembers } from './remote.js';
+import { pilotDB, PILOT_CLUBS } from './pilot.js';
+import { restore, me, login, loginByEmail, logout, role, ROLES, myCoach, myStudent, can, studentMayNotify } from './auth.js';
 import { $, $$, esc, fmtDateTime } from './util.js';
-import { icon, avatar, initTooltips, toast } from './ui.js';
+import { icon, avatar, initTooltips, toast, options } from './ui.js';
 import { incompleteRegisters } from './calc.js';
 
 import dashboard from './views/dashboard.js';
@@ -78,7 +80,7 @@ function shell() {
       <a class="brand" href="#/dashboard">${logo()}<span><b>Le Régent</b><small>Sports Hub</small></span></a>
       <nav class="nav">${navItems().map(([k, label, ic]) => `<a href="#/${k}" class="${cur === k || cur.startsWith(k + '/') ? 'active' : ''}" data-nav="${k}">${icon(ic)}<span>${esc(label)}</span>${navBadge(k)}</a>`).join('')}</nav>
       <div class="side-foot">
-        <div class="demo-note">${icon('shield')}<span>Demo mode · fictional data stored only in this browser</span></div>
+        ${LIVE ? `<div class="demo-note">${icon('shield')}<span>Pilot · shared database · use fictional names only</span></div>` : `<div class="demo-note">${icon('shield')}<span>Demo mode · fictional data stored only in this browser</span></div>`}
       </div>
     </aside>
     <div class="scrim" id="scrim"></div>
@@ -86,7 +88,7 @@ function shell() {
       <header class="topbar">
         <button class="icon-btn menu-btn" id="menuBtn" aria-label="Open menu">${icon('menu')}</button>
         <div class="top-title"><span class="year-pill">${icon('calendar')} Academic Year ${esc(year?.name || '')}</span></div>
-        <div class="top-actions">
+        <div class="top-actions">${LIVE ? `<span class="sync-pill" id="syncPill"></span>` : ''}
           <a class="icon-btn bell" href="#/notifications" aria-label="Notifications">${icon('bell')}${unreadCount() ? `<span class="dot-count">${unreadCount()}</span>` : ''}</a>
           <button class="user-btn" id="userBtn">${avatar(u.name, u.role === 'admin' ? 'var(--gold)' : 'var(--navy)')}<span class="user-meta"><b>${esc(u.name)}</b><small>${esc(u.title || ROLES[u.role])}</small></span></button>
         </div>
@@ -105,12 +107,16 @@ function userMenu() {
   const m = document.createElement('div');
   m.className = 'user-menu';
   m.innerHTML = `<div class="um-head"><b>${esc(u.name)}</b><small>${esc(u.email)}</small><span class="badge b-gold">${esc(ROLES[u.role])}</span></div>
-    <button data-um="switch">${icon('swap')} Switch demo user</button>
+    ${LIVE ? '' : `<button data-um="switch">${icon('swap')} Switch demo user</button>`}
     <button data-um="logout">${icon('logout')} Sign out</button>`;
   document.body.appendChild(m);
   const off = e => { if (!m.contains(e.target) && !e.target.closest('#userBtn')) { m.remove(); document.removeEventListener('mousedown', off); } };
   setTimeout(() => document.addEventListener('mousedown', off));
-  $$('[data-um]', m).forEach(b => b.onclick = () => { m.remove(); logout(); location.hash = '#/login'; render(); });
+  $$('[data-um]', m).forEach(b => b.onclick = async () => {
+    m.remove(); logout();
+    if (LIVE) { await signOut(); liveLogin(); return; }
+    location.hash = '#/login'; render();
+  });
 }
 
 export function logo(size = 38) {
@@ -165,13 +171,14 @@ export function render(keepScroll = false) {
   const token = ++renderToken;
   const u = me();
   const raw = location.hash.replace(/^#\/?/, '');
-  if (!u) { loginView(); return; }
+  if (!u) { if (LIVE) liveLogin(); else loginView(); return; }
   if (!raw || raw === 'login') { location.replace('#/dashboard'); return; }
   const [path, qs] = raw.split('?');
   const parts = path.split('/').filter(Boolean).map(decodeURIComponent);
   const route = ROUTES[parts[0]];
   const y = window.scrollY;
   shell();
+  paintSync();
   document.body.classList.remove('nav-open');
   const el = $('#view');
   if (!route) { el.innerHTML = notFound('Page not found'); return; }
@@ -192,7 +199,144 @@ function notFound(msg) { return `<div class="card empty-page">${icon('lock')}<h2
 
 window.addEventListener('hashchange', () => render());
 
+/* ---------------- sync indicator ---------------- */
+function paintSync() {
+  const el = $('#syncPill');
+  if (!el) return;
+  const s = syncState();
+  const map = { idle: ['Connected', 'ok'], saved: ['All changes saved', 'ok'], saving: ['Saving…', 'muted'], error: ['Not saved — retrying', 'bad'] };
+  const [label, cls] = map[s.status] || map.idle;
+  el.className = `sync-pill s-${cls}`;
+  el.innerHTML = `${icon(s.status === 'error' ? 'alert' : s.status === 'saving' ? 'refresh' : 'check')}<span>${label}</span>`;
+  el.title = s.error || '';
+}
+
+/* ---------------- live mode: login & first-run setup ---------------- */
+function liveShell(inner) {
+  $('#app').innerHTML = `<div class="login"><div class="login-hero"><div class="login-brand">${logo(56)}<div><h1>Le Régent Sports Hub</h1><p>Ski programme pilot</p></div></div><div class="login-peaks" aria-hidden="true"></div>
+    <p class="login-claim">Training registers, absences and race selections for the ski teams — shared live between director, coaches and students.</p></div>
+    <div class="login-panel">${inner}</div></div>`;
+}
+
+function liveLogin(msg = '') {
+  liveShell(`<h2>Sign in</h2><p class="muted">Use the email and password created for you by the Athletic Director.</p>
+    ${msg ? `<div class="alert bad">${icon('alert')}<div>${msg}</div></div>` : ''}
+    <form id="lf" class="mt">
+      <label class="field"><span>Email</span><input type="email" name="email" autocomplete="username" required></label>
+      <label class="field"><span>Password</span><input type="password" name="password" autocomplete="current-password" required></label>
+      <button class="btn btn-primary btn-lg" type="submit" style="width:100%">Sign in</button>
+    </form>
+    <p class="mt"><a href="#" id="forgot">Forgot your password?</a> · <a href="?demo">Open the fictional demo</a></p>
+    <p class="login-foot">${icon('lock')} Pilot version — please use fictional names only.</p>`);
+  $('#lf').onsubmit = async e => {
+    e.preventDefault();
+    const f = e.target, btn = f.querySelector('button');
+    btn.disabled = true; btn.textContent = 'Signing in…';
+    try { const session = await signIn(f.email.value.trim(), f.password.value); await afterAuth(session); }
+    catch (err) { liveLogin(esc(err.message === 'Invalid login credentials' ? 'Email or password is not correct.' : err.message)); }
+  };
+  $('#forgot').onclick = async e => {
+    e.preventDefault();
+    const email = $('#lf').email.value.trim();
+    if (!email) { toast('Type your email first.', 'bad'); return; }
+    try { await resetPassword(email); toast('If the account exists, a reset link has been emailed.'); } catch (err) { toast(err.message, 'bad'); }
+  };
+}
+
+function newPasswordView(session) {
+  liveShell(`<h2>Choose a new password</h2><form id="pf" class="mt"><label class="field"><span>New password (min. 8 characters)</span><input type="password" name="p" minlength="8" required autocomplete="new-password"></label><button class="btn btn-primary btn-lg" style="width:100%">Save password</button></form>`);
+  $('#pf').onsubmit = async e => {
+    e.preventDefault();
+    try { await updatePassword(e.target.p.value); toast('Password updated'); await afterAuth(session); } catch (err) { toast(err.message, 'bad'); }
+  };
+}
+
+function setupWizard(session) {
+  const today = new Date().toISOString().slice(0, 10);
+  liveShell(`<h2>Set up the ski pilot</h2><p class="muted">The database is empty. This creates the ski clubs, one coach and one pilot student. You can add more later. <b>Use fictional names.</b></p>
+    <form id="wz" class="mt">
+      <label class="field"><span>Your name (as shown in the app)</span><input name="adminName" required value="Athletic Director"></label>
+      <div class="field-row"><label class="field"><span>Season start</span><input type="date" name="seasonStart" value="${today}" required></label><label class="field"><span>Season end</span><input type="date" name="seasonEnd" value="2027-04-18" required></label></div>
+      <div class="field"><span>Ski clubs to create (schedules can be edited afterwards)</span>${PILOT_CLUBS.map(c => `<label class="check"><input type="checkbox" name="clubKeys" value="${c.key}" ${c.key !== 'skij' ? 'checked' : ''}> ${esc(c.name)} <small>${c.slots.map(s => ['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][s.day] + ' ' + s.start + '–' + s.end).join(', ')}</small></label>`).join('')}</div>
+      <h4>Coach</h4>
+      <div class="field-row"><label class="field"><span>Name</span><input name="coachName" required placeholder="e.g. Marc Coach"></label><label class="field"><span>Email (login)</span><input type="email" name="coachEmail" required></label></div>
+      <h4>Pilot student (fictional name)</h4>
+      <div class="field-row"><label class="field"><span>First name</span><input name="first" required></label><label class="field"><span>Last name</span><input name="last" required></label></div>
+      <div class="field-row"><label class="field"><span>Email (login)</span><input type="email" name="studentEmail" required></label><label class="field"><span>Year group</span><select name="grade">${options(Array.from({ length: 11 }, (_, i) => [i + 3, 'Year ' + (i + 3)]), 10)}</select></label></div>
+      <div class="field-row"><label class="field"><span>Gender</span><select name="gender">${options([['F', 'Female'], ['M', 'Male']], 'F')}</select></label><label class="field"><span>House</span><select name="house">${options(['Matterhorn', 'Eiger', 'Jungfrau', 'Weisshorn'], 'Eiger')}</select></label><label class="field"><span>Enrol in</span><select name="clubKey">${options(PILOT_CLUBS.map(c => [c.key, c.name]), 'skir')}</select></label></div>
+      <button class="btn btn-gold btn-lg" style="width:100%" type="submit">Create pilot</button>
+    </form>`);
+  $('#wz').onsubmit = async e => {
+    e.preventDefault();
+    const f = e.target;
+    const clubKeys = [...f.querySelectorAll('[name=clubKeys]:checked')].map(x => x.value);
+    if (!clubKeys.length) { toast('Choose at least one club.', 'bad'); return; }
+    if (!clubKeys.includes(f.clubKey.value)) clubKeys.push(f.clubKey.value);
+    const emails = [session.user.email, f.coachEmail.value, f.studentEmail.value].map(x => x.trim().toLowerCase());
+    if (new Set(emails).size < 3) { toast('The three accounts need three different emails.', 'bad'); return; }
+    const btn = f.querySelector('button[type=submit]'); btn.disabled = true; btn.textContent = 'Creating…';
+    const data = pilotDB({
+      adminName: f.adminName.value.trim(), adminEmail: session.user.email, seasonStart: f.seasonStart.value, seasonEnd: f.seasonEnd.value, clubKeys,
+      coach: { name: f.coachName.value.trim(), email: emails[1] },
+      student: { first: f.first.value.trim(), last: f.last.value.trim(), email: emails[2], grade: +f.grade.value, gender: f.gender.value, house: f.house.value, clubKey: f.clubKey.value },
+    });
+    setDB(data);
+    loginByEmail(session.user.email);
+    persist();
+    try { await syncMembers(db); } catch (err) { toast('Accounts list not saved: ' + err.message, 'bad'); }
+    await startApp();
+    toast('Pilot created. Now create the coach and student logins in Supabase (see PILOTO.md).');
+  };
+}
+
+async function afterAuth(session) {
+  $('#app').innerHTML = `<div class="boot"><div class="boot-logo">LR</div><p>Loading data…</p></div>`;
+  const email = session.user.email;
+  let member;
+  try { member = await myMembership(email); } catch (err) { liveLogin(esc(err.message)); return; }
+  if (!member) { await signOut(); liveLogin(`The account ${esc(email)} has not been given access yet. Ask the Athletic Director.`); return; }
+  try { await loadLive(); } catch (err) { liveLogin('Could not load data: ' + esc(err.message)); return; }
+  if (!db.settings) {
+    if (member.role === 'admin') { setupWizard(session); return; }
+    await signOut(); liveLogin('The pilot has not been set up yet. The Athletic Director must sign in first.'); return;
+  }
+  if (!loginByEmail(email)) { await signOut(); liveLogin(`No active profile is linked to ${esc(email)}. Ask the Athletic Director.`); return; }
+  await startApp();
+}
+
+let started = false;
+async function startApp() {
+  if (!started) {
+    started = true;
+    initTooltips();
+    onChange(() => render(true));
+    onSyncState(paintSync);
+    window.addEventListener('online', () => persist());
+    if (LIVE) await subscribe(db, () => {
+      commit(true);
+      const busy = document.querySelector('.modal-back') || location.hash.includes('/session/') || document.activeElement?.matches?.('input,textarea,select');
+      if (busy) toast('Updated by another user'); else render(true);
+    });
+  }
+  if (!location.hash || location.hash === '#/login' || location.hash.includes('access_token')) history.replaceState(null, '', location.pathname + location.search + '#/dashboard');
+  render();
+}
+
 async function boot() {
+  if (LIVE) {
+    try {
+      const recovery = location.hash.includes('type=recovery');
+      await client();
+      const session = await currentSession();
+      if (location.hash.includes('access_token')) history.replaceState(null, '', location.pathname + location.search + '#/dashboard');
+      if (!session) { liveLogin(); return; }
+      if (recovery) { newPasswordView(session); return; }
+      await afterAuth(session);
+    } catch (e) {
+      $('#app').innerHTML = `<div class="boot"><p>Could not connect: ${esc(e.message)}</p><p><a href="?demo">Open the demo instead</a></p></div>`;
+    }
+    return;
+  }
   try {
     await loadDB();
   } catch (e) {
@@ -205,3 +349,4 @@ async function boot() {
   render();
 }
 boot();
+

@@ -91,7 +91,7 @@ function submit(root, staff) {
       submittedBy: me().id, submittedAt: new Date().toISOString(), status: auto ? 'approved' : 'pending', ...(auto ? { reviewedBy: 'system', reviewedAt: new Date().toISOString() } : {}),
     };
     db.absences.push(a);
-    if (auto) applyExcuse(a);
+    if (auto && staff) applyExcuse(a);
     const club = get.club(x.clubId);
     notify([...adminUserIds(), ...coachUserIds(club)], { type: 'absence', title: 'Absence notification submitted', body: `${get.student(sid).name} — ${club.name} on ${fmtDate(x.date)} (${a.reason})`, link: '#/attendance/absences' });
     audit('Absence notification submitted', 'absence', a.id, `${get.student(sid).name} — ${club.name} ${x.date}`);

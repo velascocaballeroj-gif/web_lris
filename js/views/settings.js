@@ -1,4 +1,4 @@
-import { db, get, idx, commit, audit, resetDB, replaceDB, currentYearId } from '../store.js';
+import { db, get, idx, commit, audit, resetDB, replaceDB, currentYearId, LIVE } from '../store.js';
 import { me, ROLES } from '../auth.js';
 import { esc, $, $$, fmtDateTime, fmtDate, uid, download, parseCSV, todayISO, addDays, byName } from '../util.js';
 import { icon, badge, sportChip, modal, toast, options, DataTable, empty, tabs, confirmDialog } from '../ui.js';
@@ -184,14 +184,14 @@ function dataTab(el) {
   const old = db.sessions.filter(s => s.date < cutoff).length;
   el.innerHTML = `<div class="grid g2">
     <div class="card"><div class="card-head"><h3>${icon('upload')} Import students (CSV / Excel)</h3></div>
-      <p>Upload a CSV exported from Excel or the school MIS. Required columns: <code>student_id, first_name, last_name, gender, year_group</code>. Optional: <code>date_of_birth, house, boarding</code>.</p>
+      <p>Upload a CSV exported from Excel or the school MIS. Required columns: <code>student_id, first_name, last_name, gender, year_group</code>. Optional: <code>email</code> (needed to log in), <code>house</code>, <code>boarding</code>, <code>date_of_birth</code>, and <code>clubs</code> — club names separated by “;” to enrol the student directly.</p>
       <div class="row"><input type="file" id="csvFile" accept=".csv,text/csv" style="max-width:320px"><button class="btn btn-sm" id="tpl">${icon('download')} Template</button></div>
       <div id="impPrev" class="mt"></div></div>
     <div class="card"><div class="card-head"><h3>${icon('shield')} Backup & restore</h3></div>
       <p>Download a full backup of all data (JSON) or restore from a previous backup.</p>
       <div class="row"><button class="btn btn-primary" id="backup">${icon('download')} Download backup</button><label class="btn">${icon('upload')} Restore backup<input type="file" id="restore" accept=".json" hidden></label></div>
-      <hr><h4>Reset demo</h4><p class="hint">Regenerates the fictional demo dataset. All changes made in this browser are lost.</p>
-      <button class="btn btn-danger" id="reset">${icon('refresh')} Reset demo data</button></div>
+      ${LIVE ? `<p class="hint mt">Restoring replaces the shared pilot data for every user.</p></div>` : `<hr><h4>Reset demo</h4><p class="hint">Regenerates the fictional demo dataset. All changes made in this browser are lost.</p>
+      <button class="btn btn-danger" id="reset">${icon('refresh')} Reset demo data</button></div>`}
     <div class="card"><div class="card-head"><h3>${icon('lock')} Data retention</h3></div>
       <form id="rf"><label class="field"><span>Keep attendance & participation records for (years)</span><input type="number" min="1" max="25" name="retentionYears" value="${S.retentionYears}"></label><button class="btn btn-sm">Save policy</button></form>
       <p class="mt">${old} session(s) are older than the retention period (before ${fmtDate(cutoff)}).</p>
@@ -223,17 +223,24 @@ function dataTab(el) {
       const errs = [];
       if (!g('student_id')) errs.push('no ID'); if (!g('first_name') || !g('last_name')) errs.push('name missing'); if (!grade || grade < 1 || grade > 13) errs.push('invalid year group'); if (!gender) errs.push('gender');
       const existing = db.students.find(s => s.studentId === g('student_id'));
-      return { line: i + 2, studentId: g('student_id'), first: g('first_name'), last: g('last_name'), gender, grade, dob: g('date_of_birth'), house: g('house') || 'Matterhorn', boarding: g('boarding') || 'Day', errs, existing };
+      const clubNames = g('clubs').split(/[;|]/).map(x => x.trim()).filter(Boolean);
+      const clubs = clubNames.map(n => db.clubs.find(c => c.yearId === currentYearId() && c.name.toLowerCase() === n.toLowerCase()));
+      clubNames.forEach((n, k) => { if (!clubs[k]) errs.push(`unknown club “${n}”`); });
+      const email = g('email').toLowerCase();
+      if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) errs.push('invalid email');
+      return { line: i + 2, studentId: g('student_id'), first: g('first_name'), last: g('last_name'), gender, grade, dob: g('date_of_birth'), house: g('house') || 'Matterhorn', boarding: g('boarding') || 'Day', email, clubs: clubs.filter(Boolean), errs, existing };
     });
     const ok = recs.filter(r => !r.errs.length);
     $('#impPrev', el).innerHTML = `<p><b>${recs.length}</b> rows · <b>${ok.filter(r => !r.existing).length}</b> new · <b>${ok.filter(r => r.existing).length}</b> updates · <b>${recs.length - ok.length}</b> with errors</p>
-      <div class="table-wrap" style="max-height:240px"><table class="table"><thead><tr><th>Line</th><th>ID</th><th>Name</th><th>Year</th><th>Result</th></tr></thead><tbody>${recs.slice(0, 200).map(r => `<tr><td>${r.line}</td><td>${esc(r.studentId)}</td><td>${esc(r.first)} ${esc(r.last)}</td><td>${r.grade || ''}</td><td>${r.errs.length ? badge(r.errs.join(', '), 'bad') : r.existing ? badge('Update', 'info') : badge('New', 'ok')}</td></tr>`).join('')}</tbody></table></div>
+      <div class="table-wrap" style="max-height:240px"><table class="table"><thead><tr><th>Line</th><th>ID</th><th>Name</th><th>Year</th><th>Clubs</th><th>Result</th></tr></thead><tbody>${recs.slice(0, 200).map(r => `<tr><td>${r.line}</td><td>${esc(r.studentId)}</td><td>${esc(r.first)} ${esc(r.last)}</td><td>${r.grade || ''}</td><td>${esc(r.clubs.map(c => c.name).join(', '))}</td><td>${r.errs.length ? badge(r.errs.join(', '), 'bad') : r.existing ? badge('Update', 'info') : badge('New', 'ok')}</td></tr>`).join('')}</tbody></table></div>
       <button class="btn btn-primary mt" id="doImp" ${ok.length ? '' : 'disabled'}>Import ${ok.length} student(s)</button>`;
     $('#doImp', el).onclick = () => {
       for (const r of ok) {
         const data = { studentId: r.studentId, first: r.first, last: r.last, name: `${r.first} ${r.last}`, gender: r.gender, grade: r.grade, section: r.grade <= 6 ? 'Junior' : 'Senior', house: r.house, boarding: r.boarding, ...(r.dob ? { dob: r.dob } : {}) };
-        if (r.existing) Object.assign(r.existing, data);
-        else { const id = uid('st'); db.students.push({ id, status: 'Active', joinedYearId: currentYearId(), dob: '', medicalNote: '', ...data }); db.users.push({ id: `u-${id}`, name: data.name, email: '', role: 'student', refId: id, active: true }); }
+        let sid;
+        if (r.existing) { Object.assign(r.existing, data); sid = r.existing.id; const u = get.user(`u-${sid}`); if (u) { u.name = data.name; if (r.email) u.email = r.email; } }
+        else { sid = uid('st'); db.students.push({ id: sid, status: 'Active', joinedYearId: currentYearId(), dob: '', medicalNote: '', ...data }); db.users.push({ id: `u-${sid}`, name: data.name, email: r.email, role: 'student', refId: sid, active: true }); }
+        for (const c of r.clubs) if (!db.enrolments.some(e => e.clubId === c.id && e.studentId === sid && e.status === 'active')) db.enrolments.push({ id: uid('e'), clubId: c.id, studentId: sid, startDate: [todayISO(), c.startDate].sort().pop(), endDate: null, status: 'active' });
       }
       audit('Students imported (CSV)', 'student', '', `${ok.length} record(s) from ${file.name}`);
       commit(); toast(`${ok.length} student(s) imported`);
@@ -246,7 +253,7 @@ function dataTab(el) {
     try { await replaceDB(JSON.parse(await file.text())); audit('Backup restored', 'system', '', file.name); commit(); toast('Backup restored'); }
     catch (err) { toast(err.message || 'Invalid backup file', 'bad'); }
   };
-  $('#reset', el).onclick = async () => { if (await confirmDialog('Reset demo data', 'This regenerates the demo dataset and discards all changes.', 'Reset', true)) { await resetDB(); commit(); toast('Demo data reset'); } };
+  $('#reset', el) && ($('#reset', el).onclick = async () => { if (await confirmDialog('Reset demo data', 'This regenerates the demo dataset and discards all changes.', 'Reset', true)) { await resetDB(); commit(); toast('Demo data reset'); } });
   $('#rf', el).onsubmit = e => { e.preventDefault(); saveSettings({ retentionYears: +e.target.retentionYears.value }, 'retention'); };
   $('#purge', el).onclick = async () => {
     if (!(await confirmDialog('Purge expired records', `Delete ${old} session(s) and their attendance records older than ${fmtDate(cutoff)}?`, 'Purge', true))) return;

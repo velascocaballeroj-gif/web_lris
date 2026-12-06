@@ -236,6 +236,7 @@ function studentForm(st = null) {
       <label class="field"><span>School Family / House</span><select name="house">${options(houseOptions(), s.house)}</select></label>
       <label class="field"><span>Boarding</span><select name="boarding">${options(['Day', 'Boarding'], s.boarding)}</select></label>
       <label class="field"><span>Status</span><select name="status">${options(['Active', 'Inactive', 'Left'], s.status)}</select></label>
+      <label class="field full"><span>Login email (optional — lets the student sign in)</span><input type="email" name="email" value="${esc(get.user('u-' + (st?.id || ''))?.email || '')}"></label>
     </div></form>`,
     actions: [{ label: 'Cancel' }, {
       label: 'Save', cls: 'btn-primary', onClick: root => {
@@ -244,11 +245,13 @@ function studentForm(st = null) {
         const v = Object.fromEntries([...new FormData(f)].map(([k, x]) => [k, String(x).trim()]));
         if (db.students.some(x => x.studentId === v.studentId && x !== st)) { toast('Student ID already exists.', 'bad'); return false; }
         v.grade = +v.grade; v.section = v.grade <= 6 ? 'Junior' : 'Senior'; v.name = `${v.first} ${v.last}`;
-        if (st) { Object.assign(st, v); const u = get.user(`u-${st.id}`); if (u) u.name = st.name; audit('Student updated', 'student', st.id, st.name); }
+        const email = (v.email || '').toLowerCase(); delete v.email;
+        if (email && db.users.some(u => (u.email || '').toLowerCase() === email && u.id !== `u-${st?.id}`)) { toast('That email is already used by another account.', 'bad'); return false; }
+        if (st) { Object.assign(st, v); let u = get.user(`u-${st.id}`); if (!u) { u = { id: `u-${st.id}`, role: 'student', refId: st.id, active: true }; db.users.push(u); } u.name = st.name; u.email = email; audit('Student updated', 'student', st.id, st.name); }
         else {
           const id = uid('st');
           db.students.push({ id, ...v, joinedYearId: currentYearId(), medicalNote: '' });
-          db.users.push({ id: `u-${id}`, name: v.name, email: `${v.first.toLowerCase()}.${v.studentId.toLowerCase()}@students.leregent.example`, role: 'student', refId: id, active: true });
+          db.users.push({ id: `u-${id}`, name: v.name, email, role: 'student', refId: id, active: true });
           audit('Student created', 'student', id, v.name);
         }
         commit(); toast('Student saved');

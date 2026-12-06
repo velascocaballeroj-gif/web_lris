@@ -4,6 +4,10 @@ A sports management platform for **Le Régent International School** (Crans-Mont
 
 > **Demo version.** Everything runs in the browser. The data is fictional, generated on first load and stored only in the visitor's browser (IndexedDB). Real student data must not be entered into this version (see *Going to production*).
 
+## Pilot mode (shared database)
+
+With Supabase configured in `js/config.js`, the site runs in **live pilot mode**: real logins, a shared database with row-level security (`supabase/schema.sql`), live updates between users and a first-run setup wizard for the ski programme. The demo stays available at `?demo`. Step-by-step setup (Spanish): [PILOTO.md](PILOTO.md).
+
 ## Publish on GitHub Pages
 
 1. Upload the contents of this folder to the root of the repository (`index.html` must be at the top level).
