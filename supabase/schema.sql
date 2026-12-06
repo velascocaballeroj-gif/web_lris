@@ -131,10 +131,13 @@ do $$ begin
   alter publication supabase_realtime add table public.records;
 exception when others then null; end $$;
 
-create or replace function public.touch_updated_at() returns trigger language plpgsql as $$
+create or replace function public.touch_updated_at() returns trigger language plpgsql set search_path = public as $$
 begin new.updated_at = now(); new.updated_by = auth.uid(); return new; end $$;
 drop trigger if exists records_touch on public.records;
 create trigger records_touch before update on public.records for each row execute function public.touch_updated_at();
+
+revoke execute on function public.my_role(), public.my_ref(), public.my_students() from public, anon;
+grant execute on function public.my_role(), public.my_ref(), public.my_students() to authenticated;
 
 -- 5. First administrator ----------------------------------------------------
 -- Replace the email below with yours (same email as your Supabase Auth user).
