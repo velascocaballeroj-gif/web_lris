@@ -90,6 +90,7 @@ function mapBy(arr, key = 'id') { const m = new Map(); for (const x of arr) m.se
 function multi(arr, key) { const m = new Map(); for (const x of arr) { const k = x[key]; if (!m.has(k)) m.set(k, []); m.get(k).push(x); } return m; }
 
 export function reindex() {
+  db.evaluations ||= [];
   for (const k of ['sports', 'venues', 'coaches', 'students', 'parents', 'users', 'clubs', 'sessions', 'competitions', 'vehicles', 'academicYears', 'terms', 'events', 'nominations']) idx[k] = mapBy(db[k]);
   idx.sessionsByClub = multi(db.sessions, 'clubId');
   idx.attBySession = multi(db.attendance, 'sessionId');
@@ -99,6 +100,8 @@ export function reindex() {
   idx.selByComp = multi(db.selections, 'competitionId');
   idx.selByStudent = multi(db.selections, 'studentId');
   idx.absBySession = multi(db.absences, 'sessionId');
+  idx.evalBySession = multi(db.evaluations, 'sessionId');
+  idx.evalByStudent = multi(db.evaluations, 'studentId');
   idx.parentOf = new Map();
   for (const p of db.parents) for (const sid of p.studentIds) idx.parentOf.set(sid, p);
 }

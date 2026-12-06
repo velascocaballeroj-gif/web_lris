@@ -2,7 +2,7 @@
 // Generated deterministically, relative to the real current date, so the demo always looks "live".
 import { rng, addDays, dow, todayISO, parseISO, iso, minutes, hm } from './util.js';
 
-export const DATA_VERSION = 7;
+export const DATA_VERSION = 8;
 
 export const ABSENCE_REASONS = ['Medical', 'Academic commitment', 'School trip', 'Family commitment', 'Competition in another sport', 'Other'];
 
@@ -196,7 +196,7 @@ export function seed() {
   for (const e of enrolments) if (e.clubId.startsWith('y2025') && e.status === 'active') e.status = 'completed';
 
   /* ---------- sessions & attendance ---------- */
-  const sessions = [], attendance = [], absences = [];
+  const sessions = [], attendance = [], absences = [], evaluations = [];
   const users = [];
   const enrByClub = {};
   for (const e of enrolments) (enrByClub[e.clubId] ||= []).push(e);
@@ -239,6 +239,13 @@ export function seed() {
       const rec = { sessionId: s.id, studentId: e.studentId, status, by: `u-${coach}`, at: stamp(s.date, s.end) };
       if (reason) rec.reason = reason;
       attendance.push(rec);
+      if ((status === 'P' || status === 'L') && chance(0.6)) {
+        const base = 2.6 + t.sportiness * 1.8 + (t.reliability - 0.8) * 3;
+        const clamp = v => Math.max(1, Math.min(5, Math.round(v)));
+        const ev = { id: `${s.id}:${e.studentId}`, sessionId: s.id, studentId: e.studentId, clubId: s.clubId, date: s.date, attitude: clamp(base + 0.4 + (R() - 0.5) * 1.6), performance: clamp(base + (R() - 0.5) * 1.8), by: `u-${coach}`, at: stamp(s.date, s.end) };
+        if (chance(0.12)) ev.note = pick(['Great focus in gates today.', 'Needs to work on line choice.', 'Very supportive of team-mates.', 'Distracted, chatty during drills.', 'Strong improvement in technique.', 'Arrived without full equipment.']);
+        evaluations.push(ev);
+      }
       if (status === 'E' && chance(0.7)) {
         const p = parents.find(pp => pp.studentIds.includes(e.studentId));
         absences.push({
@@ -473,6 +480,6 @@ export function seed() {
       coloursAttendance: 80, coloursRepresentation: 80, coloursYears: 2, specialSportsMin: 3, retentionYears: 7, registerReminderHours: 24,
     },
     academicYears, terms, holidays, sports, venues, coaches, students, parents, users, clubs, enrolments, sessions, attendance,
-    absences, competitions, selections, events, vehicles, nominations, achievements, notifications, audit, conflictOverrides: [],
+    absences, competitions, selections, events, vehicles, nominations, achievements, notifications, audit, conflictOverrides: [], evaluations,
   };
 }

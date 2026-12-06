@@ -132,6 +132,34 @@ export function incompleteRegisters(clubIds = null, upTo = todayISO()) {
   return out.sort((a, b) => b.date.localeCompare(a.date));
 }
 
+/* ---------------- session evaluations (staff only) ---------------- */
+export const RATING = ['', 'Poor', 'Below expectations', 'As expected', 'Good', 'Excellent'];
+
+/** Evaluations matching filter f: {studentId, clubId, clubIds, sportId, yearId, termId}. */
+export function evalItems(f = {}) {
+  const src = f.studentId ? (idx.evalByStudent.get(f.studentId) || []) : (db.evaluations || []);
+  const out = [];
+  for (const e of src) {
+    const s = get.session(e.sessionId);
+    if (!s || s.status === 'cancelled') continue;
+    if (f.yearId && s.yearId !== f.yearId) continue;
+    if (f.termId && s.termId !== f.termId) continue;
+    if (f.clubId && s.clubId !== f.clubId) continue;
+    if (f.clubIds && !f.clubIds.has(s.clubId)) continue;
+    if (f.studentIds && !f.studentIds.has(e.studentId)) continue;
+    const c = get.club(s.clubId);
+    if (f.sportId && c?.sportId !== f.sportId) continue;
+    out.push({ e, s, c });
+  }
+  return out;
+}
+export function evalStats(items) {
+  const a = items.map(x => x.e.attitude).filter(Boolean), p = items.map(x => x.e.performance).filter(Boolean);
+  const avg = v => v.length ? v.reduce((x, y) => x + y, 0) / v.length : null;
+  return { n: items.length, attitude: avg(a), performance: avg(p) };
+}
+export function fmtRating(v) { return v === null || v === undefined ? '—' : v.toFixed(1); }
+
 /* ---------------- competitions ---------------- */
 
 export function compMatches(c, f) {

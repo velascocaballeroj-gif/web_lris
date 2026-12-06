@@ -9,7 +9,7 @@ export const LIVE = !demoRequested && (!!(SUPABASE_URL && SUPABASE_ANON_KEY) || 
 
 const CONFIG = ['settings', 'meta', 'holidays'];
 export const COLLECTIONS = ['academicYears', 'terms', 'sports', 'venues', 'coaches', 'students', 'parents', 'users', 'clubs', 'enrolments',
-  'sessions', 'attendance', 'absences', 'competitions', 'selections', 'events', 'vehicles', 'nominations', 'achievements', 'notifications', 'audit', 'conflictOverrides'];
+  'sessions', 'attendance', 'absences', 'competitions', 'selections', 'events', 'vehicles', 'nominations', 'achievements', 'notifications', 'audit', 'conflictOverrides', 'evaluations'];
 
 export function keyOf(coll, item) {
   if (coll === 'attendance') return `${item.sessionId}:${item.studentId}`;

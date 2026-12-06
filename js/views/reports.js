@@ -1,5 +1,5 @@
 import { db, get, idx, audit, currentYearId } from '../store.js';
-import { attItems, attStats, statsBy, participations, isBelow } from '../calc.js';
+import { attItems, attStats, statsBy, participations, isBelow, evalItems, evalStats, fmtRating } from '../calc.js';
 import { esc, $, $$, fmtDate, fmtPct, todayISO, uniq, downloadCSV, ordinal } from '../util.js';
 import { icon, badge, sportChip, pctBadge, filterBar, bindFilters, tabs, empty, printHtml, statCard } from '../ui.js';
 import { barChart, hBarChart, donutChart, lineChart } from '../charts.js';
@@ -107,18 +107,20 @@ function students(f) {
   const parts = participations(f);
   const enr = enrolled(f);
   const ids = uniq([...enr.map(x => x.s.id), ...parts.map(p => p.st.id)]).filter(id => !f.studentIds || f.studentIds.has(id));
+  const evs = new Map();
+  for (const it of evalItems(f)) { if (!evs.has(it.e.studentId)) evs.set(it.e.studentId, []); evs.get(it.e.studentId).push(it); }
   const rows = ids.map(id => {
     const s = get.student(id), st = att.get(id) || attStats([]);
     const p = parts.filter(x => x.st.id === id);
-    return { s, clubs: enr.filter(x => x.s.id === id).map(x => x.c.name), st, comps: p.length, sports: uniq(p.map(x => x.comp.sportId)).length, medals: p.filter(x => x.sel.result?.medal).length, ach: db.achievements.filter(a => a.studentId === id).length };
+    return { s, clubs: enr.filter(x => x.s.id === id).map(x => x.c.name), st, comps: p.length, sports: uniq(p.map(x => x.comp.sportId)).length, medals: p.filter(x => x.sel.result?.medal).length, ach: db.achievements.filter(a => a.studentId === id).length, ev: evalStats(evs.get(id) || []) };
   }).sort((a, b) => a.s.last.localeCompare(b.s.last));
-  const html = `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Student</th><th>Year</th><th>House</th><th>Clubs</th><th class="num">Sessions attended</th><th class="num">Attendance</th><th class="num">Excused</th><th class="num">Unexcused</th><th class="num">Late</th><th class="num">Competitions</th><th class="num">Sports repr.</th><th class="num">Medals</th><th class="num">Achievements</th></tr></thead><tbody>
-    ${rows.map(r => `<tr><td data-label="Student"><a href="#/students/${r.s.id}">${esc(r.s.name)}</a>${isBelow(r.st) ? ' ' + badge('<' + db.settings.threshold + '%', 'bad') : ''}</td><td data-label="Year">${r.s.grade}</td><td data-label="House">${esc(r.s.house)}</td><td data-label="Clubs"><small>${esc(r.clubs.join(', '))}</small></td><td class="num" data-label="Attended">${r.st.attended}</td><td class="num" data-label="Attendance">${pctBadge(r.st.pct)}</td><td class="num" data-label="Excused">${r.st.excused}</td><td class="num" data-label="Unexcused">${r.st.unexcused}</td><td class="num" data-label="Late">${r.st.late}</td><td class="num" data-label="Competitions">${r.comps}</td><td class="num" data-label="Sports">${r.sports}</td><td class="num" data-label="Medals">${r.medals}</td><td class="num" data-label="Achievements">${r.ach}</td></tr>`).join('') || `<tr><td colspan="13">${empty('No students in this period')}</td></tr>`}
+  const html = `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Student</th><th>Year</th><th>House</th><th>Clubs</th><th class="num">Sessions attended</th><th class="num">Attendance</th><th class="num">Excused</th><th class="num">Unexcused</th><th class="num">Late</th><th class="num">Competitions</th><th class="num">Sports repr.</th><th class="num">Medals</th><th class="num">Achievements</th><th class="num">Attitude</th><th class="num">Perf.</th></tr></thead><tbody>
+    ${rows.map(r => `<tr><td data-label="Student"><a href="#/students/${r.s.id}">${esc(r.s.name)}</a>${isBelow(r.st) ? ' ' + badge('<' + db.settings.threshold + '%', 'bad') : ''}</td><td data-label="Year">${r.s.grade}</td><td data-label="House">${esc(r.s.house)}</td><td data-label="Clubs"><small>${esc(r.clubs.join(', '))}</small></td><td class="num" data-label="Attended">${r.st.attended}</td><td class="num" data-label="Attendance">${pctBadge(r.st.pct)}</td><td class="num" data-label="Excused">${r.st.excused}</td><td class="num" data-label="Unexcused">${r.st.unexcused}</td><td class="num" data-label="Late">${r.st.late}</td><td class="num" data-label="Competitions">${r.comps}</td><td class="num" data-label="Sports">${r.sports}</td><td class="num" data-label="Medals">${r.medals}</td><td class="num" data-label="Achievements">${r.ach}</td><td class="num" data-label="Attitude">${fmtRating(r.ev.attitude)}</td><td class="num" data-label="Performance">${fmtRating(r.ev.performance)}</td></tr>`).join('') || `<tr><td colspan="15">${empty('No students in this period')}</td></tr>`}
     </tbody></table></div><p class="hint mt">For an individual student report, open the student's profile and choose “Report”.</p></div>`;
   return {
     html, title: 'Student participation report',
-    rows: [['Student', 'Student ID', 'Year', 'House', 'Clubs', 'Sessions attended', 'Eligible sessions', 'Attendance %', 'Raw %', 'Excused', 'Unexcused', 'Late', 'Competitions', 'Sports represented', 'Medals', 'Achievements'],
-      ...rows.map(r => [r.s.name, r.s.studentId, r.s.grade, r.s.house, r.clubs.join('; '), r.st.attended, r.st.eligible, r.st.pct?.toFixed(1) ?? '', r.st.rawPct?.toFixed(1) ?? '', r.st.excused, r.st.unexcused, r.st.late, r.comps, r.sports, r.medals, r.ach])],
+    rows: [['Student', 'Student ID', 'Year', 'House', 'Clubs', 'Sessions attended', 'Eligible sessions', 'Attendance %', 'Raw %', 'Excused', 'Unexcused', 'Late', 'Competitions', 'Sports represented', 'Medals', 'Achievements', 'Avg attitude (1-5)', 'Avg performance (1-5)', 'Sessions evaluated'],
+      ...rows.map(r => [r.s.name, r.s.studentId, r.s.grade, r.s.house, r.clubs.join('; '), r.st.attended, r.st.eligible, r.st.pct?.toFixed(1) ?? '', r.st.rawPct?.toFixed(1) ?? '', r.st.excused, r.st.unexcused, r.st.late, r.comps, r.sports, r.medals, r.ach, r.ev.attitude?.toFixed(2) ?? '', r.ev.performance?.toFixed(2) ?? '', r.ev.n])],
   };
 }
 

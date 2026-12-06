@@ -1,6 +1,6 @@
 import { db, get, idx, commit, audit, notify, currentYearId, familyUserIds, coachUserIds, adminUserIds } from '../store.js';
 import { isAdmin, role, me, myCoach, visibleClubIds, canManageClub, visibleStudentIds } from '../auth.js';
-import { ATT, attItems, attStats, statsBy, isBelow, registerState, rosterForSession, incompleteRegisters } from '../calc.js';
+import { ATT, attItems, attStats, statsBy, isBelow, registerState, rosterForSession, incompleteRegisters, RATING } from '../calc.js';
 import { ABSENCE_REASONS } from '../seed.js';
 import { esc, $, $$, fmtDate, fmtDateTime, todayISO, addDays, fmtPct, uid, DAY_SHORT, parseISO, nowHM, minutes } from '../util.js';
 import { icon, badge, pctBadge, tabs, modal, toast, filterBar, bindFilters, DataTable, empty, statCard, avatar, options, confirmDialog, promptDialog, sportChip } from '../ui.js';
@@ -8,6 +8,7 @@ import { pageHead, stdFilterFields, scopedFilter, defaultFilters, studentLink, t
 import { absenceForm, reviewAbsence } from './absences.js';
 
 const statsState = { ...defaultFilters(), house: '', view: 'students', flag: '' };
+let showEval = (() => { try { return localStorage.getItem('lrsh-eval') !== '0'; } catch { return true; } })();
 
 export default function attendance(el, params, query) {
   const tab = params[0] || 'registers';
@@ -69,6 +70,7 @@ function register(el, sessionId) {
   const existing = new Map((idx.attBySession.get(s.id) || []).map(r => [r.studentId, r]));
   const notices = new Map((idx.absBySession.get(s.id) || []).map(a => [a.studentId, a]));
   const draft = new Map();
+  const evals = new Map((idx.evalBySession.get(s.id) || []).map(e => [e.studentId, e]));
   for (const st of roster) {
     const r = existing.get(st.id);
     if (r) draft.set(st.id, { status: r.status, reason: r.reason || '', note: r.note || '' });
@@ -78,6 +80,7 @@ function register(el, sessionId) {
       else draft.set(st.id, { status: '', reason: '', note: '' });
     }
   }
+  for (const [sid, d] of draft) { const ev = evals.get(sid); d.attitude = ev?.attitude || 0; d.performance = ev?.performance || 0; d.evalNote = ev?.note || ''; }
   const sessions = (idx.sessionsByClub.get(c.id) || []).slice().sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
   const i = sessions.findIndex(x => x.id === s.id);
   const prev = sessions[i - 1], next = sessions[i + 1];
@@ -95,7 +98,7 @@ function register(el, sessionId) {
     <div class="reg-head">
       <div class="row between">
         <div class="reg-summary" id="regSum"></div>
-        ${editable && !future && s.status !== 'cancelled' ? `<div class="row"><button class="btn btn-gold" id="allP">${icon('check')} Mark all present</button></div>` : ''}
+        ${editable && !future && s.status !== 'cancelled' ? `<div class="row"><label class="check" style="margin:0" title="Rate attitude and performance (visible to staff only)"><input type="checkbox" id="evalTog" ${showEval ? 'checked' : ''}> Evaluate attitude & performance</label><button class="btn btn-gold" id="allP">${icon('check')} Mark all present</button></div>` : ''}
       </div>
       <div class="legend-keys mt">${Object.entries(ATT).map(([k, v]) => `<span><b style="background:var(--${v.cls === 'ok' ? 'ok' : v.cls === 'warn' ? 'warn' : v.cls === 'info' ? 'info' : v.cls === 'bad' ? 'bad' : 'ink-3'})">${k}</b>${esc(v.label)}</span>`).join('')}</div>
     </div>
@@ -122,6 +125,14 @@ function register(el, sessionId) {
       row.outerHTML = rowHtml(get.student(sid), d, notices.get(sid), true, sp.color);
       summary();
     }
+    const rt = e.target.closest('[data-rate]');
+    if (rt) {
+      const row = rt.closest('[data-st]'), d = draft.get(row.dataset.st);
+      const [k, v] = rt.dataset.rate.split(':');
+      d[k] = d[k] === +v ? 0 : +v;
+      row.outerHTML = rowHtml(get.student(row.dataset.st), d, notices.get(row.dataset.st), true, sp.color);
+      return;
+    }
     const ap = e.target.closest('[data-approve]');
     if (ap) {
       const n = db.absences.find(a => a.id === ap.dataset.approve);
@@ -140,6 +151,12 @@ function register(el, sessionId) {
     const d = draft.get(row.dataset.st);
     if (e.target.name === 'reason') d.reason = e.target.value;
     if (e.target.name === 'note') d.note = e.target.value;
+    if (e.target.name === 'evalNote') d.evalNote = e.target.value;
+  });
+  $('#evalTog', el)?.addEventListener('change', e => {
+    showEval = e.target.checked;
+    try { localStorage.setItem('lrsh-eval', showEval ? '1' : '0'); } catch { /* ignore */ }
+    list.innerHTML = roster.map(st => rowHtml(st, draft.get(st.id), notices.get(st.id), true, sp.color)).join('');
   });
   $('#allP', el)?.addEventListener('click', () => {
     for (const st of roster) {
@@ -172,6 +189,19 @@ function register(el, sessionId) {
         if (d.status === 'U') unexcused.push(st.id);
       }
     }
+    // Session evaluations (stored separately, staff only)
+    let nEval = 0;
+    for (const st of roster) {
+      const d = draft.get(st.id), id = `${s.id}:${st.id}`;
+      const has = (d.status === 'P' || d.status === 'L') && (d.attitude || d.performance || d.evalNote.trim());
+      const i = db.evaluations.findIndex(x => x.id === id);
+      if (has) {
+        const ev = { id, sessionId: s.id, studentId: st.id, clubId: c.id, date: s.date, attitude: d.attitude || null, performance: d.performance || null, ...(d.evalNote.trim() ? { note: d.evalNote.trim() } : {}), by: me().id, at: new Date().toISOString() };
+        const old = i >= 0 ? db.evaluations[i] : null;
+        if (!old || old.attitude !== ev.attitude || old.performance !== ev.performance || (old.note || '') !== (ev.note || '')) { if (i >= 0) db.evaluations[i] = ev; else db.evaluations.push(ev); nEval++; }
+      } else if (i >= 0) { db.evaluations.splice(i, 1); nEval++; }
+    }
+    if (nEval) audit('Session evaluations recorded', 'attendance', s.id, `${c.name} ${s.date}: ${nEval} evaluation(s)`);
     if (!wasComplete) { s.registerCompletedAt = new Date().toISOString(); s.registerBy = me().id; audit('Register completed', 'attendance', s.id, `${c.name} ${s.date}: ${roster.length} students`); }
     for (const ch of changes) audit('Attendance changed', 'attendance', s.id, ch);
     for (const sid of unexcused) notify(familyUserIds(sid), { type: 'attendance', title: 'Unexcused absence recorded', body: `${get.student(sid).name} was marked absent from ${c.name} on ${fmtDate(s.date)}. Please contact the coach if this is incorrect.`, link: '#/dashboard' });
@@ -185,14 +215,22 @@ function register(el, sessionId) {
   });
 }
 
+function rateGroup(k, label, val) {
+  return `<span class="rate-l">${label}</span><span class="rate" role="group" aria-label="${label}">${[1, 2, 3, 4, 5].map(n => `<button type="button" data-rate="${k}:${n}" class="${val >= n ? 'on' : ''}" title="${n} — ${RATING[n]}" aria-pressed="${val === n}">${n}</button>`).join('')}</span>`;
+}
 function rowHtml(st, d, notice, editable, color) {
   const flag = notice && notice.status !== 'rejected';
   const needsReason = d.status === 'E' || d.status === 'U' || d.status === 'N';
+  const canEval = d.status === 'P' || d.status === 'L';
+  const evalHtml = editable && showEval && canEval
+    ? `<div class="reg-eval">${rateGroup('attitude', 'Attitude', d.attitude)}${rateGroup('performance', 'Performance', d.performance)}<input name="evalNote" placeholder="Coach comment (staff only)" value="${esc(d.evalNote)}"></div>`
+    : !editable && (d.attitude || d.performance) ? `<div class="reg-extra"><small>Attitude <b>${d.attitude || '—'}</b>/5 · Performance <b>${d.performance || '—'}</b>/5${d.evalNote ? ' · ' + esc(d.evalNote) : ''}</small></div>` : '';
   return `<div class="reg-row ${flag ? 'flag' : ''}" data-st="${st.id}">
     <div class="reg-name">${avatar(st.name, color, 'sm')}<div><b>${esc(st.name)}</b><small>Year ${st.grade} · ${esc(st.house)}</small></div></div>
     ${editable ? `<div class="seg" role="group" aria-label="Attendance for ${esc(st.name)}">${Object.keys(ATT).map(k => `<button type="button" data-s="${k}" class="${d.status === k ? 'on' : ''}" title="${esc(ATT[k].label)}" aria-pressed="${d.status === k}">${k}</button>`).join('')}</div>`
       : `<div>${d.status ? badge(ATT[d.status].label, ATT[d.status].cls) : badge('Not marked', 'muted')}${d.reason ? ` <small>${esc(d.reason)}</small>` : ''}</div>`}
     ${flag ? `<div class="reg-note">${icon('inbox')} Absence notice (${esc(notice.status)}): ${esc(notice.reason)}${notice.comment ? ' — ' + esc(notice.comment) : ''} <small>· ${esc(get.user(notice.submittedBy)?.name || '')}</small>${editable && notice.status === 'pending' ? ` <button class="btn btn-sm" data-approve="${notice.id}">Approve & excuse</button>` : ''}</div>` : ''}
+    ${evalHtml}
     ${editable && needsReason ? `<div class="reg-extra"><select name="reason">${options(d.status === 'N' ? ['Not scheduled this week', 'Exam period', 'Injured — exempt', 'Other'] : ABSENCE_REASONS, d.reason, { empty: d.status === 'U' ? 'Reason (optional)' : 'Reason…' })}</select><input name="note" placeholder="Note (optional)" value="${esc(d.note)}"></div>` : ''}
   </div>`;
 }

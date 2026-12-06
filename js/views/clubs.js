@@ -1,6 +1,6 @@
 import { db, get, idx, commit, audit, notify, currentYearId, coachUserIds, familyUserIds, adminUserIds } from '../store.js';
 import { isAdmin, canManageClub, visibleClubIds, role } from '../auth.js';
-import { attItems, attStats, statsBy, attendanceTrend, registerState, rosterForSession, isBelow } from '../calc.js';
+import { attItems, attStats, statsBy, attendanceTrend, registerState, rosterForSession, isBelow, evalItems, evalStats, fmtRating } from '../calc.js';
 import { esc, $, $$, fmtDate, todayISO, uid, DAY_NAMES, DAY_SHORT, addDays, dow, monthLabel, fmtPct, byName, minutes } from '../util.js';
 import { icon, sportChip, badge, pctBadge, bar, modal, toast, formValues, validate, options, filterBar, bindFilters, DataTable, empty, confirmDialog, promptDialog, avatar, printHtml } from '../ui.js';
 import { lineChart } from '../charts.js';
@@ -61,6 +61,9 @@ function clubDetail(el, id) {
   const overall = attStats(items);
   const byStudent = statsBy(items, it => it.r.studentId);
   const trend = attendanceTrend(items, 'month');
+  const evByStudent = new Map();
+  for (const it of evalItems({ clubId: c.id })) { if (!evByStudent.has(it.e.studentId)) evByStudent.set(it.e.studentId, []); evByStudent.get(it.e.studentId).push(it); }
+  const ev = sid => evalStats(evByStudent.get(sid) || []);
   const sessions = (idx.sessionsByClub.get(c.id) || []).slice().sort((a, b) => a.date.localeCompare(b.date));
   const today = todayISO();
   const past = sessions.filter(s => s.date <= today).reverse();
@@ -112,6 +115,8 @@ function clubDetail(el, id) {
       { label: 'Status', value: e => e.status, render: e => badge(e.status, e.status === 'active' ? 'ok' : e.status === 'withdrawn' ? 'bad' : 'muted') },
       { label: 'Attendance', cls: 'num', value: e => byStudent.get(e.studentId)?.pct ?? null, render: e => pctBadge(byStudent.get(e.studentId)?.pct ?? null) },
       { label: 'Unexcused', cls: 'num', value: e => byStudent.get(e.studentId)?.unexcused ?? 0 },
+      { label: 'Attitude', cls: 'num', value: e => ev(e.studentId).attitude, render: e => `<span class="score">${fmtRating(ev(e.studentId).attitude)}</span>` },
+      { label: 'Performance', cls: 'num', value: e => ev(e.studentId).performance, render: e => `<span class="score">${fmtRating(ev(e.studentId).performance)}</span>` },
       ...(manage ? [{ label: '', csv: false, sort: false, render: e => e.status === 'active' ? `<button class="btn btn-sm btn-ghost" data-withdraw="${e.id}">Withdraw</button>` : '' }] : []),
     ],
   });

@@ -1,6 +1,9 @@
 import { db, get, idx, commit, audit, notify, currentYearId, familyUserIds } from '../store.js';
 import { isAdmin, role, canSeeStudent, visibleStudentIds, myCoach, me } from '../auth.js';
-import { attItems, attStats, statsBy, isBelow, participations, studentSummary, coloursEval, SEL, ATT, representation } from '../calc.js';
+import { attItems, attStats, statsBy, isBelow, participations, studentSummary, coloursEval, SEL, ATT, representation, evalItems, evalStats, fmtRating, RATING } from '../calc.js';
+import { lineChart } from '../charts.js';
+import { visibleClubIds } from '../auth.js';
+import { monthKey, monthLabel } from '../util.js';
 import { esc, $, $$, fmtDate, todayISO, uid, age, fmtPct, DAY_NAMES, ordinal, uniq, byName } from '../util.js';
 import { icon, badge, sportChip, pctBadge, modal, toast, options, filterBar, bindFilters, DataTable, empty, statCard, tabs, avatar, printHtml, bar } from '../ui.js';
 import { pageHead, yearOptions, sportOptions, gradeOptions, sectionOptions, houseOptions, genderOptions, termName, slotText, coachNames, compStatus } from './common.js';
@@ -93,10 +96,11 @@ function profile(el, id, tab) {
       ${statCard({ label: 'Competitions completed', value: sum.competitions, sub: `${sum.competitionsAll} all-time · ${sum.medals} medals`, iconName: 'trophy', tone: 'gold' })}
       ${statCard({ label: 'Different sports represented', value: sum.sportsRepresented, sub: `${sum.sportsRepresentedAll} all-time`, iconName: 'flag', tone: 'navy' })}
     </div>
-    ${tabs([['overview', 'Overview'], ['attendance', 'Attendance'], ['competitions', 'Competitions'], ['timeline', 'Timeline'], ...(staff ? [['recognition', 'Recognition']] : [])], tab, `#/students/${id}`)}
+    ${tabs([['overview', 'Overview'], ['attendance', 'Attendance'], ['competitions', 'Competitions'], ['timeline', 'Timeline'], ...(staff ? [['evaluation', 'Evaluation'], ['recognition', 'Recognition']] : [])], tab, `#/students/${id}`)}
     <div id="ptab"></div>`;
   const body = $('#ptab', el);
-  ({ overview, attendance: attTab, competitions: compTab, timeline, recognition }[tab] || overview)(body, s);
+  const views = { overview, attendance: attTab, competitions: compTab, timeline, ...(staff ? { recognition, evaluation } : {}) };
+  (views[tab] || overview)(body, s);
   $('#printSt', el).onclick = () => printReport(s);
   $('#editSt', el)?.addEventListener('click', () => studentForm(s));
   $('#enrolSt', el)?.addEventListener('click', () => enrolStudent(s));
@@ -219,6 +223,44 @@ function recognition(el, s) {
     ${crit(null, 'Sportsmanship: exemplary', 'assessed by coaches')}
     ${crit(ev.specialOk, `Special recognition: ${S.specialSportsMin}+ sports represented`, `${ev.sports.length} sport(s): ${esc(ev.sports.map(x => get.sport(x).name).join(', ') || '—')}`)}
     <p class="hint mt">Measurable criteria are evaluated automatically. Sports Colours are never awarded automatically — a nomination and committee approval are required.</p></div>`;
+}
+
+function evaluation(el, s) {
+  const v = visibleClubIds();
+  const items = evalItems({ studentId: s.id, ...(v ? { clubIds: v } : {}) }).sort((a, b) => b.s.date.localeCompare(a.s.date));
+  const yr = evalStats(items.filter(x => x.s.yearId === currentYearId()));
+  const last5 = evalStats(items.slice(0, 5));
+  const byClub = new Map();
+  for (const it of items) { if (!byClub.has(it.c.id)) byClub.set(it.c.id, []); byClub.get(it.c.id).push(it); }
+  const months = [...new Set(items.map(x => monthKey(x.s.date)))].sort();
+  const series = k => months.map(m => evalStats(items.filter(x => monthKey(x.s.date) === m))[k]);
+  const trend = (a, b) => a === null || b === null ? '' : b - a > 0.25 ? ' ▲' : a - b > 0.25 ? ' ▼' : '';
+  el.innerHTML = `
+    <div class="alert">${icon('lock')}<div>Session evaluations are visible to coaches and the Athletic Director only. Scale: 1 ${RATING[1]} · 2 ${RATING[2]} · 3 ${RATING[3]} · 4 ${RATING[4]} · 5 ${RATING[5]}.</div></div>
+    <div class="stats">
+      ${statCard({ label: 'Attitude (this year)', value: fmtRating(yr.attitude), sub: `last 5 sessions: ${fmtRating(last5.attitude)}${trend(yr.attitude, last5.attitude)}`, iconName: 'star', tone: 'gold' })}
+      ${statCard({ label: 'Performance (this year)', value: fmtRating(yr.performance), sub: `last 5 sessions: ${fmtRating(last5.performance)}${trend(yr.performance, last5.performance)}`, iconName: 'activity', tone: 'navy' })}
+      ${statCard({ label: 'Sessions evaluated', value: yr.n, sub: `${items.length} in total`, iconName: 'clipboard', tone: 'info' })}
+    </div>
+    <div class="grid g2">
+      <div class="card"><div class="card-head"><h3>${icon('activity')} Evolution by month</h3></div>
+        ${lineChart({ labels: months.map(m => monthLabel(m)), series: [{ name: 'Attitude', color: '#c9a227', values: series('attitude') }, { name: 'Performance', color: '#0b2545', values: series('performance') }], min: 1, max: 5, height: 220 })}</div>
+      <div class="card"><div class="card-head"><h3>${icon('layers')} By club</h3></div>
+        <table class="simple-table"><thead><tr><th>Club</th><th class="num">Sessions</th><th class="num">Attitude</th><th class="num">Performance</th></tr></thead><tbody>
+        ${[...byClub.entries()].map(([cid, arr]) => { const st = evalStats(arr); return `<tr><td>${esc(get.club(cid).name)} <small>${esc(get.year(get.club(cid).yearId).name)}</small></td><td class="num">${st.n}</td><td class="num"><span class="score">${fmtRating(st.attitude)}</span></td><td class="num"><span class="score">${fmtRating(st.performance)}</span></td></tr>`; }).join('') || `<tr><td colspan="4">${empty('No evaluations yet')}</td></tr>`}</tbody></table></div>
+    </div>
+    <div class="card mt"><div class="card-head"><h3>${icon('list')} Session history</h3></div><div id="evT"></div></div>`;
+  new DataTable($('#evT', el), {
+    rows: items, exportName: `evaluations-${s.name}`, pageSize: 15, empty: 'No evaluations recorded yet — coaches rate attitude and performance in the attendance register.',
+    columns: [
+      { label: 'Date', value: x => x.s.date, render: x => fmtDate(x.s.date) },
+      { label: 'Club', value: x => x.c.name },
+      { label: 'Attitude', cls: 'num', value: x => x.e.attitude, render: x => x.e.attitude ? `<span class="score" title="${RATING[x.e.attitude]}">${x.e.attitude}</span>` : '—' },
+      { label: 'Performance', cls: 'num', value: x => x.e.performance, render: x => x.e.performance ? `<span class="score" title="${RATING[x.e.performance]}">${x.e.performance}</span>` : '—' },
+      { label: 'Comment', value: x => x.e.note || '', render: x => esc(x.e.note || '') },
+      { label: 'By', value: x => get.user(x.e.by)?.name || '' },
+    ],
+  });
 }
 
 /* ---------------- forms ---------------- */

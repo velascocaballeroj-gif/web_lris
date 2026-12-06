@@ -1,6 +1,6 @@
 import { db, get, idx, commit, audit, notify, currentYearId, adminUserIds, familyUserIds } from '../store.js';
 import { isAdmin, role, me, visibleStudentIds } from '../auth.js';
-import { coloursEval } from '../calc.js';
+import { coloursEval, evalItems, evalStats, fmtRating } from '../calc.js';
 import { esc, $, $$, fmtDate, fmtDateTime, fmtPct, uid, byName } from '../util.js';
 import { icon, badge, sportChip, modal, toast, options, DataTable, empty, statCard, tabs, filterBar, bindFilters, promptDialog } from '../ui.js';
 import { pageHead, yearOptions, sportOptions, studentLink } from './common.js';
@@ -123,7 +123,8 @@ function nominationForm(studentId = '', award = '') {
       const upd = () => {
         if (!f.studentId.value) { $('#nfEval', root).innerHTML = ''; return; }
         const ev = coloursEval(f.studentId.value, yearId);
-        $('#nfEval', root).innerHTML = `<div class="alert">${icon('info')}<div><b>Automatic evaluation (${esc(get.year(yearId).name)}):</b> ${evalChips(ev)}</div></div>`;
+        const se = evalStats(evalItems({ studentId: f.studentId.value, yearId }));
+        $('#nfEval', root).innerHTML = `<div class="alert">${icon('info')}<div><b>Automatic evaluation (${esc(get.year(yearId).name)}):</b> ${evalChips(ev)}<br>Session evaluations: attitude ${fmtRating(se.attitude)} · performance ${fmtRating(se.performance)} /5 (${se.n} sessions)</div></div>`;
         if (!f.sportIds.selectedOptions.length) for (const o of f.sportIds.options) o.selected = ev.sports.includes(o.value);
       };
       f.studentId.onchange = upd; upd();
@@ -144,6 +145,7 @@ function decision(n) {
         <div class="crit ${ev.repOk ? 'ok' : 'no'}">${icon(ev.repOk ? 'check' : 'x')}<span>Representation ${ev.rep.offered ? `${ev.rep.done}/${ev.rep.offered} (${fmtPct(ev.rep.pct)})` : 'no completed opportunities'}</span></div>
         <div class="crit ${ev.yearsOk ? 'ok' : 'no'}">${icon(ev.yearsOk ? 'check' : 'x')}<span>${ev.years} consecutive year(s)</span></div>
         <div class="crit ${ev.specialOk ? 'ok' : 'manual'}">${icon(ev.specialOk ? 'check' : 'star')}<span>${ev.sports.length} sport(s) represented</span></div>
+        ${(() => { const se = evalStats(evalItems({ studentId: n.studentId, yearId: n.yearId })); return `<div class="crit manual">${icon('clipboard')}<span>Session evaluations: attitude <b>${fmtRating(se.attitude)}</b> · performance <b>${fmtRating(se.performance)}</b> /5 (${se.n} sessions)</span></div>`; })()}
         <p class="mt">${badge(NOM[n.status][0], NOM[n.status][1])} ${n.decidedBy ? `<small>${esc(get.user(n.decidedBy)?.name)} · ${fmtDateTime(n.decidedAt)}${n.decisionNote ? ' — ' + esc(n.decisionNote) : ''}</small>` : ''}</p>
         ${canDecide ? `<label class="field mt"><span>Committee note</span><textarea id="decNote" rows="2"></textarea></label>` : ''}
       </div></div>`,
